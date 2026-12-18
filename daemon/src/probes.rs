@@ -27,6 +27,11 @@ use crate::{
 /// Units slower than this at boot are flagged as a warning.
 const BOOT_SLOW_THRESHOLD_SECS: f64 = 30.0;
 
+/// Only run the boot-anomaly probe within this many seconds of boot.
+/// `systemd-analyze blame` on a long-uptime host reports units activated long
+/// after boot (daily timers, restarted services), which is not boot data.
+const BOOT_ANOMALY_MAX_UPTIME_SECS: u64 = 15 * 60;
+
 /// Number of consecutive rising RSS samples required to flag a RAM trend.
 const RAM_TREND_MIN_SAMPLES: usize = 5;
 
@@ -355,12 +360,27 @@ fn is_unit_name(value: &str) -> bool {
 
 // ── Boot anomaly ──────────────────────────────────────────────────────────────
 
+/// True while the host is close enough to boot for `systemd-analyze blame` to
+/// describe boot-time units.
+fn within_boot_anomaly_window(uptime_secs: u64) -> bool {
+    uptime_secs <= BOOT_ANOMALY_MAX_UPTIME_SECS
+}
+
 /// Run `systemd-analyze blame` once and return issues for slow units.
 ///
-/// This is called at daemon startup; results are cached in `ProbeState` and
+/// This is called at daemon startup only when the host is still within the
+/// boot-anomaly uptime window; results are cached in `ProbeState` and
 /// re-emitted on every tick (with the original `first_seen` timestamp, so the
 /// TWHS temporal decay reduces their impact as the boot recedes in time).
+/// Returns no issues when uptime cannot be read.
 fn detect_boot_anomalies() -> Vec<Issue> {
+    let Ok(uptime_secs) = crate::data::metrics_system::uptime_secs() else {
+        return Vec::new();
+    };
+    if !within_boot_anomaly_window(uptime_secs) {
+        return Vec::new();
+    }
+
     let output = match std::process::Command::new("systemd-analyze")
         .arg("blame")
         .output()
@@ -641,6 +661,19 @@ mod tests {
             issues[0].first_seen,
             issues[0].last_seen
         );
+    }
+
+    #[test]
+    fn boot_anomaly_probe_runs_within_uptime_window() {
+        assert!(within_boot_anomaly_window(0));
+        assert!(within_boot_anomaly_window(BOOT_ANOMALY_MAX_UPTIME_SECS));
+    }
+
+    #[test]
+    fn boot_anomaly_probe_skips_above_uptime_window() {
+        assert!(!within_boot_anomaly_window(
+            BOOT_ANOMALY_MAX_UPTIME_SECS + 1
+        ));
     }
 
     #[test]

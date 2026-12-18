@@ -14,6 +14,11 @@ use crate::{
     model::{Issue, Severity},
 };
 
+/// Unitless kernel noise that is not actionable: boot-time driver chatter
+/// plus messages like Yama's ratelimiter summary (`__report_access: N
+/// callbacks suppressed`) that recur whenever access checks are rate-limited,
+/// not only at boot. Filtered before source inference; entries stay visible
+/// via `/logs`.
 const BOOT_NOISE_PATTERNS: &[&str] = &[
     "MDS CPU bug present",
     "MMIO Stale Data CPU bug",
@@ -27,6 +32,7 @@ const BOOT_NOISE_PATTERNS: &[&str] = &[
     "NOTICE: Automounting of tracing to debugfs",
     "x86/cpu: SGX disabled",
     "spi-nor ",
+    "__report_access:",
 ];
 
 /// Markers identifying a clean shutdown/reboot sequence. Suppression of
@@ -175,8 +181,8 @@ pub fn aggregate_issues_with_config(
         }
     }
 
-    // Drop known one-time boot noise that is not actionable and otherwise
-    // dominates score impact after each reboot.
+    // Drop known non-actionable unitless kernel noise (boot chatter and
+    // recurring ratelimiter summaries) before source inference.
     // Drop clean-shutdown fallout (SIGTERM teardown, resolver losing its
     // local upstream, Redis exit notices) when a shutdown/reboot marker is
     // present in the same window. Entries stay visible via /logs; they just
@@ -289,7 +295,7 @@ fn group_journal_entries_enhanced<'a>(
     grouped
 }
 
-/// Return true if this entry is a non-actionable one-time boot noise message.
+/// Return true if this entry is a non-actionable unitless kernel noise message.
 fn is_boot_noise(entry: &JournalEntry) -> bool {
     // systemd-logind re-validates every bootloader entry whenever something
     // enumerates them, so this warning repeats long after boot and says
@@ -1184,6 +1190,13 @@ mod tests {
                 priority: 4,
                 message: "/boot/loader/entries/nixos-x+3.conf:2: Version string 'Generation 1 NixOS' is not a valid version, accepting anyway.".to_string(),
                 unit: Some("systemd-logind.service".to_string()),
+                pid: None,
+            },
+            JournalEntry {
+                timestamp: datetime!(2024-09-15 10:01:45 UTC),
+                priority: 4,
+                message: "__report_access: 259 callbacks suppressed".to_string(),
+                unit: None,
                 pid: None,
             },
             JournalEntry {
